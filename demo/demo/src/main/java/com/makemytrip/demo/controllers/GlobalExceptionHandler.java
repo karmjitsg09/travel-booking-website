@@ -32,7 +32,9 @@ public class GlobalExceptionHandler {
     ) {
         Map<String, String> fieldErrors = new LinkedHashMap<>();
         for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
-            fieldErrors.putIfAbsent(fieldError.getField(), fieldError.getDefaultMessage());
+            fieldErrors.putIfAbsent(fieldError.getField(),
+                    // Text that is not a valid date, number or option
+                    fieldError.isBindingFailure() ? "This value is not valid" : fieldError.getDefaultMessage());
         }
         HttpStatus status = HttpStatus.BAD_REQUEST;
         return ResponseEntity.status(status).body(
@@ -85,7 +87,7 @@ public class GlobalExceptionHandler {
                 ApiErrorResponse.of(
                         status.value(),
                         status.getReasonPhrase(),
-                        "An account with this email already exists",
+                        "This already exists",
                         request.getRequestURI()
                 )
         );

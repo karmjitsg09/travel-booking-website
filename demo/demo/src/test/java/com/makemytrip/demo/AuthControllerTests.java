@@ -309,7 +309,7 @@ class AuthControllerTests {
 
     @Test
     void unknownPageAndWrongContentTypeKeepTheirOwnStatus() throws Exception {
-        mockMvc.perform(get("/flights/does-not-exist"))
+        mockMvc.perform(get("/flights/no/such-page"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404));
 
