@@ -9,6 +9,7 @@ import com.makemytrip.demo.models.RoomType;
 import com.makemytrip.demo.repositaries.FlightSearchRepositary;
 import com.makemytrip.demo.repositaries.HotelRepositary;
 import com.makemytrip.demo.repositaries.HotelSearchRepositary;
+import com.makemytrip.demo.repositaries.RoomInventoryRepositary;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -16,22 +17,31 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 @Service
 public class HotelServices {
 
-    private static final int MAX_NIGHTS = 30;
+    static final int MAX_NIGHTS = 30;
 
     private final HotelRepositary hotelRepositary;
     private final HotelSearchRepositary hotelSearch;
+    private final RoomInventoryRepositary roomInventory;
 
-    public HotelServices(HotelRepositary hotelRepositary, HotelSearchRepositary hotelSearch) {
+    public HotelServices(
+            HotelRepositary hotelRepositary,
+            HotelSearchRepositary hotelSearch,
+            RoomInventoryRepositary roomInventory
+    ) {
         this.hotelRepositary = hotelRepositary;
         this.hotelSearch = hotelSearch;
+        this.roomInventory = roomInventory;
     }
 
     public PageResponse<HotelResponse> search(HotelSearchRequest request) {
@@ -40,8 +50,66 @@ public class HotelServices {
                 && request.minPrice().compareTo(request.maxPrice()) > 0) {
             throw badRequest("Minimum price cannot be more than maximum price");
         }
-        List<HotelResponse> items = hotelSearch.find(request).stream().map(HotelResponse::from).toList();
-        return PageResponse.of(items, request.page(), request.size(), hotelSearch.count(request));
+        if (request.checkIn() == null) {
+            List<HotelResponse> items = hotelSearch.find(request).stream().map(HotelResponse::from).toList();
+            return PageResponse.of(items, request.page(), request.size(), hotelSearch.count(request));
+        }
+
+        List<Hotel> matching = hotelSearch.findAllMatching(request);
+        List<String> nights = stayNights(request.checkIn(), request.checkOut());
+        List<String> hotelIds = matching.stream().map(Hotel::getId).toList();
+        Map<String, Integer> maxBooked = roomInventory.findMaxBookedRooms(hotelIds, nights);
+
+        List<HotelResponse> availableHotels = new ArrayList<>();
+        for (Hotel hotel : matching) {
+            List<RoomType> openRooms = hotel.getRoomTypes().stream()
+                    .filter(room -> maxBooked.getOrDefault(
+                            hotel.getId() + "|" + roomKey(room.getName()), 0) < room.getTotalRooms())
+                    .toList();
+            boolean hasMatchingRoom = openRooms.stream().anyMatch(room -> roomMatches(room, request));
+            if (hasMatchingRoom) {
+                // Show the cheapest room that is really free, not one that is sold out.
+                BigDecimal lowestOpenPrice = openRooms.stream().map(RoomType::getPricePerNight)
+                        .min(BigDecimal::compareTo).orElseThrow();
+                availableHotels.add(new HotelResponse(
+                        hotel.getId(), hotel.getName(), hotel.getCity(), hotel.getAddress(),
+                        hotel.getDescription(), hotel.getStarRating(), hotel.getAmenities(),
+                        hotel.getImages(), lowestOpenPrice, openRooms, hotel.isActive()
+                ));
+            }
+        }
+
+        if (request.sort().equals("price_asc")) {
+            availableHotels.sort(Comparator.comparing(HotelResponse::lowestPrice));
+        } else if (request.sort().equals("price_desc")) {
+            availableHotels.sort(Comparator.comparing(HotelResponse::lowestPrice).reversed());
+        }
+
+        int from = Math.min(request.page() * request.size(), availableHotels.size());
+        int to = Math.min(from + request.size(), availableHotels.size());
+        return PageResponse.of(availableHotels.subList(from, to), request.page(), request.size(), availableHotels.size());
+    }
+
+    static List<String> stayNights(LocalDate checkIn, LocalDate checkOut) {
+        List<String> nights = new ArrayList<>();
+        for (LocalDate day = checkIn; day.isBefore(checkOut); day = day.plusDays(1)) {
+            nights.add(day.toString());
+        }
+        return nights;
+    }
+
+    static String roomKey(String roomName) {
+        return roomName.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private boolean roomMatches(RoomType room, HotelSearchRequest request) {
+        if (room.getCapacity() < request.guests()) {
+            return false;
+        }
+        if (request.minPrice() != null && room.getPricePerNight().compareTo(request.minPrice()) < 0) {
+            return false;
+        }
+        return request.maxPrice() == null || room.getPricePerNight().compareTo(request.maxPrice()) <= 0;
     }
 
     public HotelResponse getPublic(String id) {
@@ -66,28 +134,28 @@ public class HotelServices {
         return save(hotel);
     }
 
-    private void checkDates(LocalDate checkIn, LocalDate checkOut) {
+    static void checkDates(LocalDate checkIn, LocalDate checkOut) {
         if (checkIn == null && checkOut == null) {
             return;
         }
         if (checkIn == null || checkOut == null) {
-            throw badRequest("Choose both check-in and check-out dates");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose both check-in and check-out dates");
         }
         if (checkIn.isBefore(LocalDate.now(FlightSearchRepositary.INDIA))) {
-            throw badRequest("Check-in date cannot be in the past");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Check-in date cannot be in the past");
         }
         if (!checkOut.isAfter(checkIn)) {
-            throw badRequest("Check-out date must be after check-in date");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Check-out date must be after check-in date");
         }
         if (checkOut.isAfter(checkIn.plusDays(MAX_NIGHTS))) {
-            throw badRequest("A stay can be at most " + MAX_NIGHTS + " nights");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A stay can be at most " + MAX_NIGHTS + " nights");
         }
     }
 
     private Hotel copy(HotelRequest request, Hotel hotel) {
         Set<String> names = new HashSet<>();
         List<RoomType> rooms = request.roomTypes().stream().map(room -> {
-            if (!names.add(room.name().trim().toLowerCase(Locale.ROOT))) {
+            if (!names.add(roomKey(room.name()))) {
                 throw badRequest("Each room type needs a different name");
             }
             return new RoomType(room.name().trim(), room.pricePerNight(), room.capacity(),

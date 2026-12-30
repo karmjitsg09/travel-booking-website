@@ -32,6 +32,11 @@ public class HotelSearchRepositary {
         return mongoTemplate.count(new Query(filters(request)), Hotel.class);
     }
 
+    public List<Hotel> findAllMatching(HotelSearchRequest request) {
+        Query query = new Query(filters(request)).with(sort(request.sort()));
+        return mongoTemplate.find(query, Hotel.class);
+    }
+
     static Criteria filters(HotelSearchRequest request) {
         Criteria criteria = Criteria.where("active").is(true);
 

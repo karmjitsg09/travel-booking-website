@@ -5,10 +5,12 @@ import com.makemytrip.demo.dto.HotelSearchRequest;
 import com.makemytrip.demo.models.Flight;
 import com.makemytrip.demo.models.Hotel;
 import com.makemytrip.demo.models.Users;
+import com.makemytrip.demo.repositaries.FlightInventoryRepositary;
 import com.makemytrip.demo.repositaries.FlightRepositary;
 import com.makemytrip.demo.repositaries.FlightSearchRepositary;
 import com.makemytrip.demo.repositaries.HotelRepositary;
 import com.makemytrip.demo.repositaries.HotelSearchRepositary;
+import com.makemytrip.demo.repositaries.RoomInventoryRepositary;
 import com.makemytrip.demo.repositaries.UserRepositary;
 import com.makemytrip.demo.services.JwtService;
 import com.mongodb.client.MongoClient;
@@ -85,6 +87,10 @@ class CatalogControllerTests {
     private FlightSearchRepositary flightSearch;
     @MockitoBean
     private HotelSearchRepositary hotelSearch;
+    @MockitoBean
+    private FlightInventoryRepositary flightInventory;
+    @MockitoBean
+    private RoomInventoryRepositary roomInventory;
 
     private final Map<String, Flight> flights = new ConcurrentHashMap<>();
     private final Map<String, Hotel> hotels = new ConcurrentHashMap<>();
@@ -93,7 +99,9 @@ class CatalogControllerTests {
     void setUp() {
         flights.clear();
         hotels.clear();
-        when(flightRepositary.findById(anyString())).thenAnswer(i -> Optional.ofNullable(flights.get(i.<String>getArgument(0))));
+        // A real database returns a fresh copy each time, so the pretend one must too.
+        when(flightRepositary.findById(anyString()))
+                .thenAnswer(i -> Optional.ofNullable(flights.get(i.<String>getArgument(0))).map(this::copyOf));
         when(flightRepositary.save(any())).thenAnswer(i -> {
             Flight f = i.getArgument(0);
             if (f.getId() == null) {
@@ -111,6 +119,33 @@ class CatalogControllerTests {
             hotels.put(h.getId(), h);
             return h;
         });
+        when(flightInventory.setActive(anyString(), any(Boolean.class))).thenAnswer(i -> {
+            Flight f = flights.get(i.<String>getArgument(0));
+            if (f == null) {
+                return Optional.empty();
+            }
+            f.setActive(i.getArgument(1));
+            return Optional.of(f);
+        });
+        when(flightInventory.updateFlightIfSeatsUnchanged(anyString(), any(Flight.class), any())).thenAnswer(i -> {
+            String id = i.getArgument(0);
+            Flight edited = i.getArgument(1);
+            List<com.makemytrip.demo.models.Cabin> expected = i.getArgument(2);
+            Flight current = flights.get(id);
+            if (current == null || current.getCabins().size() != expected.size()) {
+                return Optional.empty();
+            }
+            for (com.makemytrip.demo.models.Cabin exp : expected) {
+                boolean match = current.getCabins().stream()
+                        .anyMatch(c -> c.getType() == exp.getType() && c.getAvailableSeats() == exp.getAvailableSeats());
+                if (!match) {
+                    return Optional.empty();
+                }
+            }
+            flights.put(id, edited);
+            return Optional.of(edited);
+        });
+        when(roomInventory.findMaxBookedRooms(any(), any())).thenReturn(Map.of());
     }
 
     @Test
@@ -267,6 +302,32 @@ class CatalogControllerTests {
         doThrow(new DuplicateKeyException("test")).when(flightRepositary).save(any());
         admin(post("/admin/flights").contentType(MediaType.APPLICATION_JSON).content(FLIGHT))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void editingAFlightReturns409IfSeatsChangedAtTheSameMoment() throws Exception {
+        String id = createFlight();
+        when(flightInventory.updateFlightIfSeatsUnchanged(anyString(), any(Flight.class), any()))
+                .thenReturn(Optional.empty());
+
+        admin(put("/admin/flights/" + id).contentType(MediaType.APPLICATION_JSON).content(FLIGHT))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(
+                        "Seats changed while you were editing this flight. Please reload and try again."));
+    }
+
+    @Test
+    void hidingAFlightUpdatesOnlyActiveFlagWithoutCallingSave() throws Exception {
+        String id = createFlight();
+        verify(flightRepositary).save(any(Flight.class));
+
+        admin(patch("/admin/flights/" + id + "/deactivate")).andExpect(status().isOk());
+        verify(flightInventory).setActive(id, false);
+        verify(flightRepositary, org.mockito.Mockito.times(1)).save(any(Flight.class));
+    }
+
+    private Flight copyOf(Flight f) {
+        return objectMapper.readValue(objectMapper.writeValueAsString(f), Flight.class);
     }
 
     private String createFlight() throws Exception {

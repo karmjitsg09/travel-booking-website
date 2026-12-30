@@ -8,6 +8,7 @@ import com.makemytrip.demo.models.Cabin;
 import com.makemytrip.demo.models.CabinType;
 import com.makemytrip.demo.models.Flight;
 import com.makemytrip.demo.models.FlightStatus;
+import com.makemytrip.demo.repositaries.FlightInventoryRepositary;
 import com.makemytrip.demo.repositaries.FlightRepositary;
 import com.makemytrip.demo.repositaries.FlightSearchRepositary;
 import org.springframework.dao.DuplicateKeyException;
@@ -29,10 +30,16 @@ public class FlightServices {
 
     private final FlightRepositary flightRepositary;
     private final FlightSearchRepositary flightSearch;
+    private final FlightInventoryRepositary flightInventory;
 
-    public FlightServices(FlightRepositary flightRepositary, FlightSearchRepositary flightSearch) {
+    public FlightServices(
+            FlightRepositary flightRepositary,
+            FlightSearchRepositary flightSearch,
+            FlightInventoryRepositary flightInventory
+    ) {
         this.flightRepositary = flightRepositary;
         this.flightSearch = flightSearch;
+        this.flightInventory = flightInventory;
     }
 
     public PageResponse<FlightResponse> search(FlightSearchRequest request) {
@@ -66,13 +73,31 @@ public class FlightServices {
     }
 
     public FlightResponse update(String id, FlightRequest request) {
-        return save(copy(request, findOrThrow(id)));
+        Flight existing = findOrThrow(id);
+        List<Cabin> expectedCabins = existing.getCabins().stream()
+                .map(c -> new Cabin(c.getType(), c.getPrice(), c.getTotalSeats(), c.getAvailableSeats()))
+                .toList();
+        // Copy into a new object so the loaded flight is not mutated before the atomic update runs.
+        Flight draft = new Flight();
+        draft.setId(existing.getId());
+        draft.setActive(existing.isActive());
+        draft.setStatus(existing.getStatus());
+        draft.setCabins(expectedCabins);
+        Flight edited = copy(request, draft);
+        try {
+            Flight updated = flightInventory.updateFlightIfSeatsUnchanged(id, edited, expectedCabins)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
+                            "Seats changed while you were editing this flight. Please reload and try again."));
+            return FlightResponse.from(updated);
+        } catch (DuplicateKeyException ex) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This flight number already has a flight at that time");
+        }
     }
 
     public FlightResponse setActive(String id, boolean active) {
-        Flight flight = findOrThrow(id);
-        flight.setActive(active);
-        return save(flight);
+        Flight updated = flightInventory.setActive(id, active).orElseThrow(this::notFound);
+        return FlightResponse.from(updated);
     }
 
     private Flight copy(FlightRequest request, Flight flight) {
