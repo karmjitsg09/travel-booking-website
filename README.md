@@ -12,8 +12,10 @@ An internship project: a travel booking site inspired by MakeMyTrip.
 - Flight and hotel bookings with 10-minute seat/room holds and automatic expiry
 - Razorpay TEST mode payments (with server-side signature checks) or Demo payment fallback
 - Automated tests
+- Website for phones, tablets and computers: search, results, hotel pages, login, booking, demo payment, my trips and profile
+- Admin pages to manage flights and hotels and see all bookings
 
-The website pages are still being built.
+The six extra internship features are still being built.
 
 ## Built with
 - Backend: Java 17, Spring Boot 4.1, Spring Security, MongoDB (`demo/demo`)
@@ -37,8 +39,28 @@ The website pages are still being built.
 
 ## Run the website
 1. Install Node.js 20.9 or newer.
-2. In `nextjs/my-app`, run `npm install`, then `npm run dev`.
-3. Open http://localhost:3000
+2. Start the backend first (see above).
+3. In `nextjs/my-app`, run `npm install`, then `npm run dev`.
+4. Open http://localhost:3000
+
+If the backend is not on http://localhost:8080, copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_API_URL`.
+
+Useful files in `nextjs/my-app/app`:
+
+| File | What it does |
+|---|---|
+| `lib/api.ts` | The only file that calls the backend |
+| `lib/session.ts` | Saves the login and tells pages who is logged in |
+| `lib/site.ts` | Site name, backend address, airports and cities |
+| `components/` | Parts shared by several pages |
+
+## Where the login is stored
+The login token is kept in the browser's `localStorage`, so a refresh does not log you out. The risk is that a harmful script running on the site could read it. To lower that risk, the site never inserts raw HTML and the token expires after 24 hours. A safer choice for a real product is an `httpOnly` cookie. The backend checks the token and role on every private request, so changing the role in the browser gives no extra access.
+
+## Make an admin
+Sign up on the website, then change that user's `role` from `USER` to `ADMIN` in the `Users` collection in MongoDB. Log out and in again to see the Admin link.
+
+The admin lists show only flights and hotels that visitors can see. Once a hidden one has left the page, it cannot be found again from the website yet.
 
 ## Run the tests
 In `demo/demo`, run `.\mvnw.cmd test`. The tests do not use the real database.
