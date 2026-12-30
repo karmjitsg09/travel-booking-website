@@ -1,0 +1,27 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+
+# Build output and installed packages
+target/
+node_modules/
+.next/
+out/
+*.log
+
+# Editor and system files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Old practice files, not part of the project
+/demo.zip
+/index.html
+/script.js
+/styles.css
+
+# Personal working notes and the old starter Git history
+/demo/demo/ANTIGRAVITY_PROMPTS.md
+.git-starter-backup/
